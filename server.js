@@ -7,13 +7,15 @@ import initSocketServer from './src/socket/index.js';
 
 const PORT = process.env.PORT || 5000;
 
-// Create HTTP server
 const server = http.createServer(app);
 
-// Attach Socket.io
 const io = new Server(server, {
   cors: {
-    origin: process.env.CLIENT_URL || 'http://localhost:5173',
+    origin: [
+      'http://localhost:5173',
+      'http://192.168.11.7:5173',
+      'https://eminence-talk-frontend.vercel.app',
+    ],
     methods: ['GET', 'POST'],
     credentials: true,
   },
@@ -21,17 +23,18 @@ const io = new Server(server, {
   pingInterval: 25000,
 });
 
-// Boot
-(async () => {
+const boot = async () => {
   await connectDB();
   initSocketServer(io);
-  server.listen(PORT, () => {
-    console.log(`🚀 Eminence-Talk server running on port ${PORT} [${process.env.NODE_ENV}]`);
-  });
-})();
+};
 
-// Graceful shutdown
-process.on('SIGTERM', () => {
-  console.log('SIGTERM received — shutting down gracefully');
-  server.close(() => process.exit(0));
+boot().then(() => {
+  if (!process.env.VERCEL) {
+    server.listen(PORT, () => {
+      console.log(`🚀 Eminence-Talk running on port ${PORT} [${process.env.NODE_ENV}]`);
+    });
+    process.on('SIGTERM', () => server.close(() => process.exit(0)));
+  }
 });
+
+export default app;

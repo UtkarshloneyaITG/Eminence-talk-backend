@@ -1,5 +1,4 @@
 import express from 'express';
-import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
 import rateLimit from 'express-rate-limit';
@@ -12,16 +11,33 @@ import uploadRoutes from './routes/upload.js';
 import notificationRoutes from './routes/notification.js';
 import { errorHandler, notFound } from './middleware/errorHandler.js';
 
+const ALLOWED_ORIGINS = [
+  'http://localhost:5173',
+  'http://192.168.11.7:5173',
+  'https://eminence-talk-frontend.vercel.app',
+];
+
 const app = express();
 
-// Security headers
-app.use(helmet());
+// ─── CORS must be first — before helmet ──────────────────────────────────────
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (!origin || ALLOWED_ORIGINS.includes(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin || '*');
+  }
+  res.setHeader('Access-Control-Allow-Credentials', 'true');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
 
-// CORS — open (dev)
-app.use(cors({
-  origin: ['http://localhost:5173', 'http://192.168.11.7:5173'],
-  credentials: true,
-}));
+  // Respond to preflight immediately
+  if (req.method === 'OPTIONS') {
+    return res.sendStatus(204);
+  }
+  next();
+});
+
+// Security headers (after CORS so it doesn't strip our headers)
+app.use(helmet({ crossOriginResourcePolicy: false }));
 
 // Request logging (dev only)
 if (process.env.NODE_ENV === 'development') app.use(morgan('dev'));
@@ -33,7 +49,7 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 // Global rate limiter
 app.use(
   rateLimit({
-    windowMs: 15 * 60 * 1000, // 15 min
+    windowMs: 15 * 60 * 1000,
     max: 500,
     message: { error: 'Too many requests, please try again later.' },
     standardHeaders: true,
