@@ -3,6 +3,7 @@ import Group from '../models/Group.js';
 import Message from '../models/Message.js';
 import User from '../models/User.js';
 import { AppError } from '../middleware/errorHandler.js';
+import { getIO } from '../socket/index.js';
 import { v4 as uuid } from 'uuid';
 
 // Get all chats for the current user
@@ -13,7 +14,11 @@ export const getChats = async (req, res, next) => {
       isActive: true,
     })
       .populate('participants', 'username email avatar status lastSeen')
-      .populate('group', 'name avatar description members settings')
+      .populate({
+        path: 'group',
+        select: 'name avatar description members settings createdBy',
+        populate: { path: 'members.user', select: 'username avatar status' },
+      })
       .populate({
         path: 'lastMessage',
         populate: { path: 'sender', select: 'username avatar' },
@@ -64,10 +69,11 @@ export const getOrCreateDirectChat = async (req, res, next) => {
 // Create group chat
 export const createGroupChat = async (req, res, next) => {
   try {
-    const { name, description, memberIds } = req.body;
+    const { name, description, memberIds, members } = req.body;
     if (!name) throw new AppError('Group name is required', 400);
+    const rawIds = memberIds || members || [];
 
-    const uniqueMembers = [...new Set([...memberIds, req.user._id.toString()])];
+    const uniqueMembers = [...new Set([...rawIds, req.user._id.toString()])];
 
     // Create Chat first
     const chat = await Chat.create({
@@ -95,7 +101,17 @@ export const createGroupChat = async (req, res, next) => {
 
     const populated = await Chat.findById(chat._id)
       .populate('participants', 'username email avatar status lastSeen')
-      .populate('group', 'name avatar description members settings');
+      .populate({
+        path: 'group',
+        select: 'name avatar description members settings createdBy',
+        populate: { path: 'members.user', select: 'username avatar status' },
+      });
+
+    // Notify all members of the new group chat
+    const io = getIO();
+    uniqueMembers.forEach((pid) => {
+      io?.to(`user:${pid.toString()}`).emit('chat:new', { chat: populated });
+    });
 
     res.status(201).json({ chat: populated });
   } catch (err) {
@@ -112,6 +128,41 @@ export const getPinnedMessages = async (req, res, next) => {
     });
     if (!chat) throw new AppError('Chat not found', 404);
     res.json({ pinnedMessages: chat.pinnedMessages });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// Delete only messages sent by the requesting user; chat and friend's messages stay intact
+export const deleteChat = async (req, res, next) => {
+  try {
+    const myId = req.user._id;
+    const chat = await Chat.findOne({ _id: req.params.chatId, participants: myId });
+    if (!chat) throw new AppError('Chat not found', 404);
+
+    const chatId = chat._id.toString();
+
+    // Remove only this user's sent messages
+    await Message.deleteMany({ chat: chat._id, sender: myId });
+
+    // Recalculate lastMessage from remaining messages
+    const lastMsg = await Message.findOne({ chat: chat._id })
+      .sort({ createdAt: -1 })
+      .populate('sender', 'username avatar');
+
+    await Chat.findByIdAndUpdate(chat._id, { lastMessage: lastMsg?._id || null });
+
+    // Notify all participants: pass who deleted and the new lastMessage
+    const io = getIO();
+    chat.participants.forEach((pid) => {
+      io?.to(`user:${pid.toString()}`).emit('chat:cleared', {
+        chatId,
+        deletedBy: myId.toString(),
+        lastMessage: lastMsg || null,
+      });
+    });
+
+    res.json({ message: 'Chat cleared', lastMessage: lastMsg || null });
   } catch (err) {
     next(err);
   }

@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import {
   getChats, getOrCreateDirectChat, createGroupChat,
-  getPinnedMessages, updateChatSettings
+  getPinnedMessages, updateChatSettings, deleteChat
 } from '../controllers/chatController.js';
 import { protect } from '../middleware/auth.js';
 
@@ -14,5 +14,6 @@ router.get('/direct/:userId', getOrCreateDirectChat);
 router.post('/group', createGroupChat);
 router.get('/:chatId/pinned', getPinnedMessages);
 router.patch('/:chatId/settings', updateChatSettings);
+router.delete('/:chatId', deleteChat);
 
 export default router;

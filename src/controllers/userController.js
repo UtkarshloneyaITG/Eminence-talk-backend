@@ -1,6 +1,10 @@
 import User from '../models/User.js';
+import Chat from '../models/Chat.js';
+import Message from '../models/Message.js';
+import Notification from '../models/Notification.js';
 import { cloudinary } from '../config/cloudinary.js';
 import { AppError } from '../middleware/errorHandler.js';
+import { getIO } from '../socket/index.js';
 
 export const searchUsers = async (req, res, next) => {
   try {
@@ -124,8 +128,163 @@ export const addContact = async (req, res, next) => {
 
 export const removeContact = async (req, res, next) => {
   try {
-    await User.findByIdAndUpdate(req.user._id, { $pull: { contacts: req.params.userId } });
-    res.json({ message: 'Contact removed' });
+    const { userId } = req.params;
+    const myId = req.user._id.toString();
+
+    // 1. Remove from both contacts arrays
+    await Promise.all([
+      User.findByIdAndUpdate(myId, { $pull: { contacts: userId } }),
+      User.findByIdAndUpdate(userId, { $pull: { contacts: myId } }),
+    ]);
+
+    // 2. Hard-delete ALL direct chats between them (+ their messages)
+    const chats = await Chat.find({
+      type: 'direct',
+      participants: { $all: [myId, userId], $size: 2 },
+    });
+
+    if (chats.length) {
+      const chatIds = chats.map((c) => c._id);
+
+      await Promise.all([
+        Message.deleteMany({ chat: { $in: chatIds } }),
+        Chat.deleteMany({ _id: { $in: chatIds } }),
+      ]);
+
+      // 3. Notify BOTH users so their sidebars update instantly
+      const io = getIO();
+      chatIds.forEach((chatId) => {
+        io?.to(`user:${myId}`).emit('chat:removed', { chatId: chatId.toString() });
+        io?.to(`user:${userId}`).emit('chat:removed', { chatId: chatId.toString() });
+      });
+    }
+
+    res.json({ message: 'Friend removed' });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// ─── Friend Requests ──────────────────────────────────────────────────────────
+
+export const getFriendRequests = async (req, res, next) => {
+  try {
+    const user = await User.findById(req.user._id).populate(
+      'friendRequests.from',
+      'username email avatar status bio'
+    );
+    res.json({ friendRequests: user.friendRequests || [] });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const sendFriendRequest = async (req, res, next) => {
+  try {
+    const { userId } = req.params;
+    const senderId = req.user._id.toString();
+
+    if (userId === senderId) throw new AppError('Cannot send request to yourself', 400);
+
+    const target = await User.findById(userId);
+    if (!target) throw new AppError('User not found', 404);
+
+    // Already contacts?
+    if (req.user.contacts?.map(String).includes(userId))
+      throw new AppError('Already in contacts', 400);
+
+    // Request already pending?
+    const alreadySent = target.friendRequests?.some(r => r.from.toString() === senderId);
+    if (alreadySent) throw new AppError('Friend request already sent', 400);
+
+    // Add to target's friendRequests
+    await User.findByIdAndUpdate(userId, {
+      $push: { friendRequests: { from: senderId } },
+    });
+
+    // Create notification
+    const notif = await Notification.create({
+      recipient: userId,
+      sender: senderId,
+      type: 'contact_request',
+      title: `${req.user.username} sent you a friend request`,
+      body: 'Accept or decline below',
+    });
+
+    const populated = await Notification.findById(notif._id).populate('sender', 'username avatar');
+
+    // Emit real-time to target
+    getIO()?.to(`user:${userId}`).emit('friend:request', {
+      notification: populated,
+      from: { _id: req.user._id, username: req.user.username, avatar: req.user.avatar },
+    });
+
+    res.json({ message: 'Friend request sent' });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const acceptFriendRequest = async (req, res, next) => {
+  try {
+    const { userId } = req.params;
+    const myId = req.user._id.toString();
+
+    const me = await User.findById(myId);
+    const reqExists = me.friendRequests?.some(r => r.from.toString() === userId);
+    if (!reqExists) throw new AppError('Friend request not found', 404);
+
+    // Remove request + add to both contacts
+    await User.findByIdAndUpdate(myId, {
+      $pull: { friendRequests: { from: userId } },
+      $addToSet: { contacts: userId },
+    });
+    await User.findByIdAndUpdate(userId, { $addToSet: { contacts: myId } });
+
+    // Always create a fresh chat (old one was hard-deleted on unfriend)
+    const chat = await Chat.create({
+      type: 'direct',
+      participants: [myId, userId],
+      settings: [{ user: myId }, { user: userId }],
+    });
+
+    // Fully populate so both clients can render it immediately
+    const populatedChat = await Chat.findById(chat._id)
+      .populate('participants', 'username email avatar status lastSeen')
+      .populate({ path: 'lastMessage', populate: { path: 'sender', select: 'username avatar' } });
+
+    // Push the new chat to BOTH users' sidebars
+    const io = getIO();
+    io?.to(`user:${myId}`).emit('chat:new', { chat: populatedChat });
+    io?.to(`user:${userId}`).emit('chat:new', { chat: populatedChat });
+
+    // Also notify the original sender
+    const notif = await Notification.create({
+      recipient: userId,
+      sender: myId,
+      type: 'contact_accepted',
+      title: `${req.user.username} accepted your friend request`,
+      body: 'You can now chat with each other',
+    });
+    const populated = await Notification.findById(notif._id).populate('sender', 'username avatar');
+    io?.to(`user:${userId}`).emit('friend:accepted', {
+      notification: populated,
+      by: { _id: req.user._id, username: req.user.username, avatar: req.user.avatar },
+    });
+
+    res.json({ message: 'Friend request accepted', chat: populatedChat });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const declineFriendRequest = async (req, res, next) => {
+  try {
+    const { userId } = req.params;
+    await User.findByIdAndUpdate(req.user._id, {
+      $pull: { friendRequests: { from: userId } },
+    });
+    res.json({ message: 'Friend request declined' });
   } catch (err) {
     next(err);
   }

@@ -6,7 +6,12 @@ import registerCanvasEvents from './canvasEvents.js';
 // In-memory presence map: userId -> Set<socketId>
 export const onlineUsers = new Map();
 
+// Singleton so controllers can emit socket events
+let ioInstance = null;
+export const getIO = () => ioInstance;
+
 const initSocketServer = (io) => {
+  ioInstance = io;
   // ─── JWT Auth Middleware ────────────────────────────────────────────────
   io.use(async (socket, next) => {
     try {

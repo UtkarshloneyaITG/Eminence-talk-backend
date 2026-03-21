@@ -52,6 +52,11 @@ const userSchema = new mongoose.Schema(
     },
     // Friends / contacts
     contacts: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+    // Pending incoming friend requests
+    friendRequests: [{
+      from: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+      createdAt: { type: Date, default: Date.now },
+    }],
     blockedUsers: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
     // Notification preferences
     notificationSettings: {
